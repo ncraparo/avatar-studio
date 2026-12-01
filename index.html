@@ -67,6 +67,13 @@ pre{margin:8px 0 0;padding:12px;background:#1b2230;color:#d6dde8;border-radius:1
 .ghost{background:#bcc6d4;color:var(--ink)}
 .wide{width:100%;margin-top:10px}
 #toast{position:fixed;left:50%;bottom:calc(24px + env(safe-area-inset-bottom,0px));transform:translateX(-50%);z-index:30;max-width:90%;padding:10px 16px;border-radius:20px;background:#1b2a44;color:#fff;font-size:14px}
+.sec{margin:14px 0 6px;font-weight:700;font-size:14px}
+.slots{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+.slot{position:relative;display:flex;align-items:flex-end;justify-content:center;aspect-ratio:1;padding:3px;border:1.5px dashed #7d8ca3;border-radius:8px;background:#dde3ec center/cover no-repeat;color:#2a4a7f;font-size:10px;font-weight:700;line-height:1.1;text-align:center;cursor:pointer;overflow:hidden}
+.slot span{padding:1px 3px;border-radius:4px;background:rgba(255,255,255,.78)}
+.slot.have{border-style:solid;border-color:#5b6b85}
+.slot.warn{border-color:#c0392b}
+.slot.warn::after{content:"!";position:absolute;top:3px;right:3px;width:16px;height:16px;border-radius:50%;background:#c0392b;color:#fff;font-size:11px;line-height:16px;text-align:center}
 </style>
 </head>
 <body>
@@ -115,8 +122,9 @@ async function urls(paths){
 async function loadRemote(){
   const {data,error}=await sb.from('avatars').select('*').order('created_at');
   if(error){toast('Couldn’t load avatars: '+error.message);return}
+  const mr=await sb.from('passport_media').select('*');const media=mr.error?[]:(mr.data||[]);
   const m=await urls(data.filter(r=>r.image_path).map(r=>r.image_path));
-  A=data.map(r=>({id:r.id,slug:r.slug,name:r.name,type:r.type,traits:r.traits,style:r.style,notes:r.notes,path:r.image_path,img:m[r.image_path]||''}));
+  A=data.map(r=>({id:r.id,slug:r.slug,name:r.name,type:r.type,traits:r.traits,style:r.style,notes:r.notes,path:r.image_path,img:m[r.image_path]||'',method:r.method||'single',passport:r.passport||{},media:media.filter(x=>x.avatar_id===r.id)}));
   render();
 }
 async function loadPic(){const p=U.id+'/account.jpg',m=await urls([p]);U.pic=m[p]||'';renderAcct()}
@@ -214,17 +222,50 @@ async function mcpSheet(){
 }
 
 /* ---- Create, view, delete ---- */
+const SLOTS=[
+ ['Face angles',[['face_front','Forward'],['face_up','Up'],['face_down','Down'],['face_left','Left'],['face_right','Right'],['face_profile_left','Left profile'],['face_profile_right','Right profile'],['face_back','Back of head']]],
+ ['Facial moods',[['mood_excited','Excited'],['mood_smile','Smile'],['mood_bland','Bland'],['mood_sad','Sad'],['mood_confused','Confused'],['mood_wide_eyes','Wide eyes'],['mood_eyes_closed','Eyes closed'],['mood_mouth_open','Mouth open']]],
+ ['Body',[['body_front','Front'],['body_left','Left side'],['body_right','Right side'],['body_back','Back']]]
+];
+const LABEL={voice_sample:'Voice sample'};
+SLOTS.forEach(g=>g[1].forEach(s=>{LABEL[s[0]]=s[1]}));
+
+function qcImage(d){return new Promise(res=>{const i=new Image();i.onload=()=>{
+  const w=96,h=Math.max(8,Math.round(96*i.height/i.width)),c=document.createElement('canvas');c.width=w;c.height=h;
+  const x=c.getContext('2d');x.drawImage(i,0,0,w,h);const p=x.getImageData(0,0,w,h).data,g=new Float32Array(w*h);let m=0;
+  for(let k=0;k<w*h;k++){g[k]=.299*p[4*k]+.587*p[4*k+1]+.114*p[4*k+2];m+=g[k]}m/=w*h;
+  let s=0,n=0;for(let y=1;y<h-1;y++)for(let z=1;z<w-1;z++){const k=y*w+z,l=4*g[k]-g[k-1]-g[k+1]-g[k-w]-g[k+w];s+=l*l;n++}
+  const sharp=s/n;let flag='';if(m<45)flag='too dark';else if(m>225)flag='too bright';else if(sharp<12)flag='may be blurry';
+  res({bright:Math.round(m),sharp:Math.round(sharp),w:i.width,h:i.height,flag})};
+  i.onerror=()=>res({flag:'unreadable'});i.src=d})}
+async function qcAudio(f){
+  try{const ac=new (window.AudioContext||window.webkitAudioContext)();const b=await ac.decodeAudioData(await f.arrayBuffer());if(ac.close)ac.close();
+    const d=b.getChannelData(0);let pk=0,sq=0;for(let k=0;k<d.length;k++){const v=Math.abs(d[k]);if(v>pk)pk=v;sq+=d[k]*d[k]}
+    const rms=Math.sqrt(sq/d.length),sec=b.duration;let flag='';
+    if(sec<20)flag='short (a minute or more is best)';else if(pk>=.99)flag='may be clipped (too loud)';else if(rms<.01)flag='very quiet';
+    return{seconds:Math.round(sec),peak:+pk.toFixed(2),rms:+rms.toFixed(3),flag}
+  }catch(e){return{flag:'couldn’t analyze this format',unreadable:true}}
+}
+function nameSlug(name){const base=slugify(name);let s=base,k=2;while(A.some(a=>a.slug===s))s=base+'_'+k++;return s}
+
 function pick(){
   if(REMOTE&&!U){loginSheet('Log in to create avatars.');return}
-  openSheet('<h2>New avatar</h2><button class="choice" id="c1"><b>Custom character</b><span>Name it, add a photo and describe it.</span></button><button class="choice" id="c2"><b>Self-avatar</b><span>Take a selfie to use as your own baseline.</span></button>');
-  $('c1').onclick=()=>form('character');
-  $('c2').onclick=()=>form('self');
+  openSheet('<h2>New avatar</h2><input id="n" placeholder="Name" maxlength="40" autocomplete="off">'
+   +'<button class="choice" id="m1"><b>Guided video capture</b><span>The best method, for yourself. Coming next.</span></button>'
+   +'<button class="choice" id="m2"><b>Photo spread + voice</b><span>Upload face angles, moods, body shots and a voice sample.</span></button>'
+   +'<button class="choice" id="m3"><b>One photo + description</b><span>The quick way.</span></button>'
+   +'<button class="ghost wide" id="x">Cancel</button>');
+  const nm=()=>{const v=$('n').value.trim();if(!v){toast('Add a name first.');$('n').focus();return null}return v};
+  $('m1').onclick=()=>toast('Guided video capture is coming next.');
+  $('m2').onclick=()=>{const v=nm();if(v)spreadForm(v)};
+  $('m3').onclick=()=>{const v=nm();if(v)form(v)};
+  $('x').onclick=closeSheet;
 }
-function form(type){
-  const self=type==='self';let img='';
-  openSheet('<h2>'+(self?'Self-avatar':'New character')+'</h2>'
-   +'<label class="photo" id="ph"><input id="f" type="file" accept="image/*" '+(self?'capture="user" ':'')+'hidden><span id="pt">'+(self?'Take a selfie':'Add a reference photo')+'</span></label>'
-   +'<input id="n" placeholder="Name" maxlength="40" autocomplete="off">'
+
+function form(name){
+  let img='';
+  openSheet('<h2>@'+esc(name)+'</h2>'
+   +'<label class="photo" id="ph"><input id="f" type="file" accept="image/*" hidden><span id="pt">Add a reference photo</span></label>'
    +'<textarea id="t" placeholder="Physical traits"></textarea>'
    +'<textarea id="s" placeholder="Style and camera notes"></textarea>'
    +'<textarea id="o" placeholder="Persona or backstory"></textarea>'
@@ -232,17 +273,13 @@ function form(type){
   $('f').onchange=async e=>{const f=e.target.files[0];if(!f)return;try{img=await shrink(f,640);$('ph').style.backgroundImage='url("'+img+'")';$('pt').hidden=true}catch(err){toast('Couldn’t read that photo: '+msg(err))}};
   $('x').onclick=closeSheet;
   $('ok').onclick=async()=>{
-    const name=$('n').value.trim();
-    if(!name){toast('Add a name first.');$('n').focus();return}
-    const base=slugify(name);let s=base,k=2;
-    while(A.some(a=>a.slug===s))s=base+'_'+k++;
-    const rec={slug:s,name,type,traits:$('t').value.trim(),style:$('s').value.trim(),notes:$('o').value.trim()};
+    const rec={slug:nameSlug(name),name,type:'character',traits:$('t').value.trim(),style:$('s').value.trim(),notes:$('o').value.trim()};
     if(REMOTE){
       $('ok').disabled=true;
       try{
         const id=crypto.randomUUID();let path=null;
         if(img){path=U.id+'/'+id+'.jpg';const {error:ue}=await sb.storage.from(BUCKET).upload(path,await blobOf(img),{contentType:'image/jpeg'});if(ue)throw ue}
-        const {error}=await sb.from('avatars').insert({id,...rec,image_path:path});
+        const {error}=await sb.from('avatars').insert({id,...rec,image_path:path,method:'single'});
         if(error)throw error;
         closeSheet();await loadRemote();
       }catch(err){toast('Couldn’t save: '+msg(err));$('ok').disabled=false}
@@ -252,22 +289,73 @@ function form(type){
     if(save()){closeSheet();render()}else A.pop();
   };
 }
+
+function spreadForm(name){
+  if(!REMOTE||!U){toast('The photo spread needs an account. Log in first.');return}
+  const S={},Q={};let V=null,VQ=null;
+  const tile=s=>'<label class="slot" id="t_'+s[0]+'"><input type="file" accept="image/*" data-s="'+s[0]+'" hidden><span>'+s[1]+'</span></label>';
+  openSheet('<h2>@'+esc(name)+'</h2><p class="mut">Add what you have. A forward face photo is required. More angles and moods make a better passport.</p>'
+   +SLOTS.map(g=>'<div class="sec">'+g[0]+'</div><div class="slots">'+g[1].map(tile).join('')+'</div>').join('')
+   +'<div class="sec">Voice</div><label class="choice"><b>Voice sample</b><span id="vs">Upload an audio file. A minute or more of clear speech is best.</span><input type="file" accept="audio/*" id="vf" hidden></label>'
+   +'<textarea id="t" placeholder="Description (optional)"></textarea>'
+   +'<p class="mut" id="pc">0 of 20 photos</p>'
+   +'<div class="row"><button class="ghost" id="x">Cancel</button><button class="go" id="ok">Save passport</button></div>');
+  const count=()=>{$('pc').textContent=Object.keys(S).length+' of 20 photos'+(V?' + voice sample':'')};
+  $('panel').querySelectorAll('input[data-s]').forEach(inp=>{inp.onchange=async()=>{
+    const f=inp.files[0];if(!f)return;const s=inp.dataset.s,t=$('t_'+s);
+    try{const d=await shrink(f,768);S[s]=d;Q[s]=await qcImage(d);t.style.backgroundImage='url("'+d+'")';t.classList.add('have');
+      t.classList.toggle('warn',!!Q[s].flag);if(Q[s].flag)toast(LABEL[s]+': '+Q[s].flag);count()}
+    catch(err){toast('Couldn’t read that photo: '+msg(err))}}});
+  $('vf').onchange=async e=>{const f=e.target.files[0];if(!f)return;V=f;VQ=await qcAudio(f);
+    $('vs').textContent=f.name+(VQ.seconds?' · '+VQ.seconds+' s':'')+' · '+(VQ.flag||'looks good');count()};
+  $('x').onclick=closeSheet;
+  $('ok').onclick=async()=>{
+    if(!S.face_front){toast('A forward face photo is required.');return}
+    $('ok').disabled=true;
+    const id=crypto.randomUUID(),base=U.id+'/'+id+'/',up=[],keys=Object.keys(S),n=keys.length+(V?1:0);let done=0;
+    const prog=()=>{$('pc').textContent='Uploading '+done+' of '+n+'…'};prog();
+    try{
+      const flags=keys.filter(x=>Q[x].flag).map(x=>x+': '+Q[x].flag).concat(VQ&&VQ.flag?['voice: '+VQ.flag]:[]);
+      let r=await sb.from('avatars').insert({id,slug:nameSlug(name),name,type:'character',method:'spread',traits:$('t').value.trim(),image_path:base+'face_front.jpg',passport:{photos:keys.length,voice:!!V,score:Math.round(100*n/21),flags}});
+      if(r.error)throw r.error;
+      const rows=[];
+      const put=async(slot,kind,body,ct,ext,meta)=>{const path=base+slot+'.'+ext;
+        const {error}=await sb.storage.from(BUCKET).upload(path,body,{contentType:ct,upsert:true});if(error)throw error;
+        up.push(path);rows.push({avatar_id:id,kind,slot,path,meta});done++;prog()};
+      for(let i=0;i<keys.length;i+=4)await Promise.all(keys.slice(i,i+4).map(async x=>put(x,'image',await blobOf(S[x]),'image/jpeg','jpg',Q[x])));
+      if(V)await put('voice_sample','audio',V,V.type||'audio/mpeg',(V.name.split('.').pop()||'audio').toLowerCase().slice(0,5),VQ||{});
+      r=await sb.from('passport_media').insert(rows);if(r.error)throw r.error;
+      closeSheet();await loadRemote();
+    }catch(err){
+      await sb.from('avatars').delete().eq('id',id);if(up.length)await sb.storage.from(BUCKET).remove(up);
+      toast('Couldn’t save: '+msg(err));$('ok').disabled=false;$('pc').textContent='';
+    }
+  };
+}
+
 function show(i){
-  const a=A[i];
-  const j=JSON.stringify({mention:'@'+a.slug,name:a.name,type:a.type==='self'?'self-avatar':'character',physical_traits:a.traits,style_notes:a.style,persona:a.notes,reference_image:a.img?'(attached)':null},null,2);
+  const a=A[i],md=a.media||[],ni=md.filter(x=>x.kind==='image').length,hv=md.some(x=>x.kind==='audio');
+  const j=JSON.stringify({mention:'@'+a.slug,name:a.name,type:a.type==='self'?'self-avatar':'character',method:a.method||'single',physical_traits:a.traits,style_notes:a.style,persona:a.notes,passport:md.length?{photos:ni,voice_sample:hv}:undefined,reference_image:a.img?'(attached)':null},null,2);
   openSheet((a.img?'<img class="hero" src="'+a.img+'" alt="">':'')
    +'<h2>@'+esc(a.name)+'</h2>'
+   +(md.length?'<p class="mut">Passport: '+ni+' photos'+(hv?' + voice sample':'')+'</p><div class="slots" id="th"></div><div id="au"></div>':'')
    +'<p class="mut">Once your AI is connected, writing @'+esc(a.slug)+' will fetch this.</p>'
    +'<pre>'+esc(j)+'</pre>'
    +'<div class="row"><button class="ghost" id="d">Delete</button><button class="go" id="cp">Copy</button></div>'
    +'<button class="ghost wide" id="cl">Close</button>');
+  if(md.length)urls(md.map(x=>x.path)).then(m=>{
+    if(!$('th'))return;
+    $('th').innerHTML=md.filter(x=>x.kind==='image').map(x=>'<div class="slot have" style="background-image:url(\''+(m[x.path]||'')+'\')"><span>'+esc(LABEL[x.slot]||x.slot)+'</span></div>').join('');
+    const v=md.find(x=>x.kind==='audio');if(v&&m[v.path])$('au').innerHTML='<audio controls src="'+m[v.path]+'" style="width:100%;margin-top:10px"></audio>';
+  });
   let armed=false;
   $('d').onclick=async()=>{
     if(!armed){armed=true;$('d').textContent='Tap again to delete';return}
     if(REMOTE){
       const {error}=await sb.from('avatars').delete().eq('id',a.id);
       if(error){toast('Couldn’t delete: '+error.message);return}
-      if(a.path)await sb.storage.from(BUCKET).remove([a.path]);
+      const paths=[...new Set([a.path,...md.map(x=>x.path)].filter(Boolean))];
+      if(paths.length)await sb.storage.from(BUCKET).remove(paths);
       closeSheet();await loadRemote();return;
     }
     A.splice(i,1);save();closeSheet();render();
