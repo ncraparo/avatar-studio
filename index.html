@@ -74,6 +74,7 @@ pre{margin:8px 0 0;padding:12px;background:#1b2230;color:#d6dde8;border-radius:1
 .slot.have{border-style:solid;border-color:#5b6b85}
 .slot.warn{border-color:#c0392b}
 .slot.warn::after{content:"!";position:absolute;top:3px;right:3px;width:16px;height:16px;border-radius:50%;background:#c0392b;color:#fff;font-size:11px;line-height:16px;text-align:center}
+.lvl{height:8px;border-radius:4px;background:#c7d0dc;overflow:hidden}.lvl i{display:block;height:100%;width:0;background:#2a62c9}
 </style>
 </head>
 <body>
@@ -101,7 +102,7 @@ let A=REMOTE?[]:ld('ucap_avatars',[]),U=REMOTE?null:ld('ucap_user',null);
 function save(){if(REMOTE)return true;try{localStorage.setItem('ucap_avatars',JSON.stringify(A));localStorage.setItem('ucap_user',JSON.stringify(U));return true}catch(e){toast('Couldn’t save. Storage is full.');return false}}
 function toast(m){const t=$('toast');t.textContent=m;t.hidden=false;clearTimeout(toast.h);toast.h=setTimeout(()=>{t.hidden=true},3200)}
 function openSheet(h){$('panel').innerHTML=h;$('sheet').hidden=false}
-function closeSheet(){$('sheet').hidden=true}
+function closeSheet(){if(window.__stopRec){window.__stopRec();window.__stopRec=null}$('sheet').hidden=true}
 $('sheet').addEventListener('click',e=>{if(e.target.id==='sheet')closeSheet()});
 const slugify=n=>n.toLowerCase().replace(/[^a-z0-9]+/g,'_').replace(/^_+|_+$/g,'')||'avatar';
 
@@ -238,13 +239,29 @@ function qcImage(d){return new Promise(res=>{const i=new Image();i.onload=()=>{
   const sharp=s/n;let flag='';if(m<45)flag='too dark';else if(m>225)flag='too bright';else if(sharp<12)flag='may be blurry';
   res({bright:Math.round(m),sharp:Math.round(sharp),w:i.width,h:i.height,flag})};
   i.onerror=()=>res({flag:'unreadable'});i.src=d})}
-async function qcAudio(f){
-  try{const ac=new (window.AudioContext||window.webkitAudioContext)();const b=await ac.decodeAudioData(await f.arrayBuffer());if(ac.close)ac.close();
+const VOICE_SCRIPT='Read this aloud in your normal voice, at a relaxed pace, in a quiet room. Keep going for about a minute.\n\n"Hi, this is my voice, and I am recording it so my avatar can sound like me. Today is a beautiful day, and I am excited to try something new. Are you sure about that? I really do not think so! Well, maybe. Let me think about it for a second.\n\nThe quick brown fox jumps over the lazy dog near the quiet river. She sells seashells by the seashore. My number is five five five, zero one nine eight. Count with me: one, two, three, four, five, six, seven, eight, nine, ten. Thirteen thousand four hundred and fifty-two people watched the game last night, and it was loud.\n\nThanks for listening. That is how my voice sounds."';
+function toWav(b){
+  const len=b.length,sr=b.sampleRate,ch=b.numberOfChannels,m=new Float32Array(len);
+  for(let c=0;c<ch;c++){const d=b.getChannelData(c);for(let i=0;i<len;i++)m[i]+=d[i]/ch}
+  const ab=new ArrayBuffer(44+len*2),v=new DataView(ab),w=(o,t)=>{for(let i=0;i<t.length;i++)v.setUint8(o+i,t.charCodeAt(i))};
+  w(0,'RIFF');v.setUint32(4,36+len*2,true);w(8,'WAVE');w(12,'fmt ');v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,1,true);
+  v.setUint32(24,sr,true);v.setUint32(28,sr*2,true);v.setUint16(32,2,true);v.setUint16(34,16,true);w(36,'data');v.setUint32(40,len*2,true);
+  for(let i=0;i<len;i++){const x=Math.max(-1,Math.min(1,m[i]));v.setInt16(44+i*2,x<0?x*32768:x*32767,true)}
+  return new Blob([ab],{type:'audio/wav'})
+}
+async function prepVoice(f){
+  try{
+    const ac=new (window.AudioContext||window.webkitAudioContext)();
+    const b=await ac.decodeAudioData(await f.arrayBuffer());if(ac.close)ac.close();
     const d=b.getChannelData(0);let pk=0,sq=0;for(let k=0;k<d.length;k++){const v=Math.abs(d[k]);if(v>pk)pk=v;sq+=d[k]*d[k]}
     const rms=Math.sqrt(sq/d.length),sec=b.duration;let flag='';
     if(sec<20)flag='short (a minute or more is best)';else if(pk>=.99)flag='may be clipped (too loud)';else if(rms<.01)flag='very quiet';
-    return{seconds:Math.round(sec),peak:+pk.toFixed(2),rms:+rms.toFixed(3),flag}
-  }catch(e){return{flag:'couldn’t analyze this format',unreadable:true}}
+    return{blob:toWav(b),type:'audio/wav',ext:'wav',qc:{seconds:Math.round(sec),peak:+pk.toFixed(2),rms:+rms.toFixed(3),flag}}
+  }catch(e){
+    const n=(f.name||''),t=f.type||'',x=n.includes('.')?n.split('.').pop().toLowerCase():'';
+    const ext=x&&x.length<=5?x:(t.includes('webm')?'webm':t.includes('mp4')?'m4a':t.includes('quicktime')?'mov':'bin');
+    return{blob:f,type:t||'application/octet-stream',ext,qc:{flag:'saved as is (couldn’t convert this format; recording in the app works best)',unreadable:true}}
+  }
 }
 function nameSlug(name){const base=slugify(name);let s=base,k=2;while(A.some(a=>a.slug===s))s=base+'_'+k++;return s}
 
@@ -292,11 +309,14 @@ function form(name){
 
 function spreadForm(name){
   if(!REMOTE||!U){toast('The photo spread needs an account. Log in first.');return}
-  const S={},Q={};let V=null,VQ=null;
+  const S={},Q={};let V=null;
   const tile=s=>'<label class="slot" id="t_'+s[0]+'"><input type="file" accept="image/*" data-s="'+s[0]+'" hidden><span>'+s[1]+'</span></label>';
   openSheet('<h2>@'+esc(name)+'</h2><p class="mut">Add what you have. A forward face photo is required. More angles and moods make a better passport.</p>'
    +SLOTS.map(g=>'<div class="sec">'+g[0]+'</div><div class="slots">'+g[1].map(tile).join('')+'</div>').join('')
-   +'<div class="sec">Voice</div><label class="choice"><b>Voice sample</b><span id="vs">Upload an audio file. A minute or more of clear speech is best.</span><input type="file" accept="audio/*" id="vf" hidden></label>'
+   +'<div class="sec">Voice</div><div class="row" style="margin-top:0"><button class="ghost" id="vr">Record voice</button><button class="ghost" id="vu">Upload file</button></div>'
+   +'<input type="file" id="vf" accept="audio/*,video/*,.m4a,.mp3,.wav,.mov,.mp4" hidden>'
+   +'<div id="vrec" hidden><p class="mut" id="vscript" style="white-space:pre-wrap"></p><div class="lvl"><i id="vlevel"></i></div><p class="mut" id="vtime">0:00</p><button class="go wide" id="vstop">Stop recording</button></div>'
+   +'<p class="mut" id="vs">No voice sample yet. Record about a minute, or upload a recording or a video with your voice.</p><div id="vplay"></div>'
    +'<textarea id="t" placeholder="Description (optional)"></textarea>'
    +'<p class="mut" id="pc">0 of 20 photos</p>'
    +'<div class="row"><button class="ghost" id="x">Cancel</button><button class="go" id="ok">Save passport</button></div>');
@@ -306,8 +326,31 @@ function spreadForm(name){
     try{const d=await shrink(f,768);S[s]=d;Q[s]=await qcImage(d);t.style.backgroundImage='url("'+d+'")';t.classList.add('have');
       t.classList.toggle('warn',!!Q[s].flag);if(Q[s].flag)toast(LABEL[s]+': '+Q[s].flag);count()}
     catch(err){toast('Couldn’t read that photo: '+msg(err))}}});
-  $('vf').onchange=async e=>{const f=e.target.files[0];if(!f)return;V=f;VQ=await qcAudio(f);
-    $('vs').textContent=f.name+(VQ.seconds?' · '+VQ.seconds+' s':'')+' · '+(VQ.flag||'looks good');count()};
+  const setVoice=async(f,label)=>{
+    $('vs').textContent='Converting and checking…';V=await prepVoice(f);const q=V.qc;
+    $('vs').textContent=label+(q.seconds?' · '+q.seconds+' s':'')+' · '+(q.flag||'looks good');
+    $('vplay').innerHTML=V.type.startsWith('audio')?'<audio controls src="'+URL.createObjectURL(V.blob)+'" style="width:100%;margin-top:8px"></audio>':'';count()};
+  $('vu').onclick=()=>$('vf').click();
+  $('vf').onchange=e=>{const f=e.target.files[0];if(f)setVoice(f,f.name)};
+  $('vr').onclick=async()=>{
+    if(!navigator.mediaDevices||!window.MediaRecorder){toast('Recording isn’t supported here. Use Upload file.');return}
+    try{
+      const st=await navigator.mediaDevices.getUserMedia({audio:true});
+      const mt=['audio/mp4','audio/webm;codecs=opus','audio/webm'].find(t=>MediaRecorder.isTypeSupported(t))||'';
+      const mr=new MediaRecorder(st,mt?{mimeType:mt}:undefined),chunks=[];
+      mr.ondataavailable=e=>{if(e.data.size)chunks.push(e.data)};
+      const ac=new (window.AudioContext||window.webkitAudioContext)(),an=ac.createAnalyser();an.fftSize=512;ac.createMediaStreamSource(st).connect(an);
+      const buf=new Uint8Array(an.fftSize),t0=Date.now();let raf;
+      const tick=()=>{an.getByteTimeDomainData(buf);let m=0;for(let k=0;k<buf.length;k++)m=Math.max(m,Math.abs(buf[k]-128));
+        $('vlevel').style.width=Math.min(100,m*1.6)+'%';const t=Math.floor((Date.now()-t0)/1000);
+        $('vtime').textContent=Math.floor(t/60)+':'+String(t%60).padStart(2,'0')+' (aim for 1:00 or more)';raf=requestAnimationFrame(tick)};
+      const release=()=>{cancelAnimationFrame(raf);st.getTracks().forEach(t=>t.stop());if(ac.close)ac.close()};
+      window.__stopRec=()=>{mr.onstop=null;try{if(mr.state!=='inactive')mr.stop()}catch(_){}release()};
+      $('vscript').textContent=VOICE_SCRIPT;$('vrec').hidden=false;$('vr').disabled=true;mr.start();tick();
+      $('vstop').onclick=()=>{mr.onstop=async()=>{release();window.__stopRec=null;$('vrec').hidden=true;$('vr').disabled=false;
+        await setVoice(new Blob(chunks,{type:mr.mimeType||mt||'audio/mp4'}),'Recording')};mr.stop()};
+    }catch(err){toast('Couldn’t use the microphone: '+msg(err))}
+  };
   $('x').onclick=closeSheet;
   $('ok').onclick=async()=>{
     if(!S.face_front){toast('A forward face photo is required.');return}
@@ -315,7 +358,7 @@ function spreadForm(name){
     const id=crypto.randomUUID(),base=U.id+'/'+id+'/',up=[],keys=Object.keys(S),n=keys.length+(V?1:0);let done=0;
     const prog=()=>{$('pc').textContent='Uploading '+done+' of '+n+'…'};prog();
     try{
-      const flags=keys.filter(x=>Q[x].flag).map(x=>x+': '+Q[x].flag).concat(VQ&&VQ.flag?['voice: '+VQ.flag]:[]);
+      const flags=keys.filter(x=>Q[x].flag).map(x=>x+': '+Q[x].flag).concat(V&&V.qc.flag?['voice: '+V.qc.flag]:[]);
       let r=await sb.from('avatars').insert({id,slug:nameSlug(name),name,type:'character',method:'spread',traits:$('t').value.trim(),image_path:base+'face_front.jpg',passport:{photos:keys.length,voice:!!V,score:Math.round(100*n/21),flags}});
       if(r.error)throw r.error;
       const rows=[];
@@ -323,7 +366,7 @@ function spreadForm(name){
         const {error}=await sb.storage.from(BUCKET).upload(path,body,{contentType:ct,upsert:true});if(error)throw error;
         up.push(path);rows.push({avatar_id:id,kind,slot,path,meta});done++;prog()};
       for(let i=0;i<keys.length;i+=4)await Promise.all(keys.slice(i,i+4).map(async x=>put(x,'image',await blobOf(S[x]),'image/jpeg','jpg',Q[x])));
-      if(V)await put('voice_sample','audio',V,V.type||'audio/mpeg',(V.name.split('.').pop()||'audio').toLowerCase().slice(0,5),VQ||{});
+      if(V)await put('voice_sample','audio',V.blob,V.type,V.ext,V.qc);
       r=await sb.from('passport_media').insert(rows);if(r.error)throw r.error;
       closeSheet();await loadRemote();
     }catch(err){
