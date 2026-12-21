@@ -75,6 +75,25 @@ pre{margin:8px 0 0;padding:12px;background:#1b2230;color:#d6dde8;border-radius:1
 .slot.warn{border-color:#c0392b}
 .slot.warn::after{content:"!";position:absolute;top:3px;right:3px;width:16px;height:16px;border-radius:50%;background:#c0392b;color:#fff;font-size:11px;line-height:16px;text-align:center}
 .lvl{height:8px;border-radius:4px;background:#c7d0dc;overflow:hidden}.lvl i{display:block;height:100%;width:0;background:#2a62c9}
+#cap{position:fixed;inset:0;z-index:50;background:#000;color:#fff;font-family:Arial,sans-serif}
+#capv{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;transform:scaleX(-1)}
+#capring{position:absolute;left:50%;top:44%;width:66%;max-width:340px;aspect-ratio:3/4;transform:translate(-50%,-50%);border:3px solid rgba(255,255,255,.85);border-radius:50%;box-shadow:0 0 0 9999px rgba(0,0,0,.45)}
+#cap.ok #capring{border-color:#3ddc84}
+#capdot{position:absolute;width:34px;height:34px;border-radius:50%;background:#7fb2ff;box-shadow:0 0 0 6px rgba(127,178,255,.35)}
+#cap.ok #capdot{background:#3ddc84;box-shadow:0 0 0 6px rgba(61,220,132,.35)}
+#captop{position:absolute;left:16px;right:16px;top:calc(env(safe-area-inset-top,0px) + 18px);text-align:center;text-shadow:0 1px 6px #000}
+#captxt{font-size:21px;font-weight:700}
+.cbar{height:6px;margin-top:10px;border-radius:3px;background:rgba(255,255,255,.3);overflow:hidden}.cbar i{display:block;height:100%;width:0;background:#3ddc84}
+#capbtns{position:absolute;left:16px;right:16px;bottom:calc(env(safe-area-inset-bottom,0px) + 18px);display:flex;gap:10px}
+#capdbg{position:absolute;left:12px;right:12px;bottom:calc(env(safe-area-inset-bottom,0px) + 80px);font:11px/1.3 monospace;color:#9fe8c0;text-align:center;text-shadow:0 1px 3px #000}
+#capvoice{position:absolute;left:12px;right:12px;bottom:calc(env(safe-area-inset-bottom,0px) + 84px);padding:14px;border-radius:14px;background:rgba(0,0,0,.74)}
+#capdig{font-size:34px;font-weight:700;letter-spacing:.3em;text-align:center}
+#capscript{max-height:30vh;overflow:auto;margin:10px 0;font-size:15px;line-height:1.4;white-space:pre-wrap}
+#captime{margin:6px 0 0;font-size:13px;color:#cdd6e4}
+.capcard{position:absolute;inset:0;overflow:auto;background:#0d0d0d;padding:calc(env(safe-area-inset-top,0px) + 24px) 20px 24px}
+.capcard h2{color:#fff}.mut2{color:#a9b4c6;font-size:14px;margin:6px 0}
+.tips{margin:12px 0;padding-left:20px;line-height:1.6;font-size:15px}
+.chk{display:flex;gap:10px;align-items:flex-start;margin:14px 0;font-size:15px}.chk input{width:22px;height:22px;margin:0;padding:0;flex:none}
 </style>
 </head>
 <body>
@@ -268,12 +287,12 @@ function nameSlug(name){const base=slugify(name);let s=base,k=2;while(A.some(a=>
 function pick(){
   if(REMOTE&&!U){loginSheet('Log in to create avatars.');return}
   openSheet('<h2>New avatar</h2><input id="n" placeholder="Name" maxlength="40" autocomplete="off">'
-   +'<button class="choice" id="m1"><b>Guided video capture</b><span>The best method, for yourself. Coming next.</span></button>'
+   +'<button class="choice" id="m1"><b>Guided video capture</b><span>The best method, for yourself. About 2 minutes.</span></button>'
    +'<button class="choice" id="m2"><b>Photo spread + voice</b><span>Upload face angles, moods, body shots and a voice sample.</span></button>'
    +'<button class="choice" id="m3"><b>One photo + description</b><span>The quick way.</span></button>'
    +'<button class="ghost wide" id="x">Cancel</button>');
   const nm=()=>{const v=$('n').value.trim();if(!v){toast('Add a name first.');$('n').focus();return null}return v};
-  $('m1').onclick=()=>toast('Guided video capture is coming next.');
+  $('m1').onclick=()=>{const v=nm();if(v)startGuided(v)};
   $('m2').onclick=()=>{const v=nm();if(v)spreadForm(v)};
   $('m3').onclick=()=>{const v=nm();if(v)form(v)};
   $('x').onclick=closeSheet;
@@ -406,6 +425,198 @@ function show(i){
   $('cp').onclick=async()=>{try{await navigator.clipboard.writeText(j);toast('Copied.')}catch(e){toast('Couldn’t copy. Select the text instead.')}};
   $('cl').onclick=closeSheet;
 }
+
+/* ---- Guided capture (method 1, for yourself only) ---- */
+const MPV=['0.10.21','0.10.14','0.10.3'];
+const MODEL='https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task';
+let TRACKER=null,ST=null;
+async function loadTracker(){
+  if(TRACKER)return TRACKER;
+  let last;
+  for(const v of MPV){
+    try{
+      const base='https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@'+v;
+      const mp=await import(base+'/vision_bundle.mjs');
+      const fs=await mp.FilesetResolver.forVisionTasks(base+'/wasm');
+      const mk=d=>mp.FaceLandmarker.createFromOptions(fs,{baseOptions:{modelAssetPath:MODEL,delegate:d},runningMode:'VIDEO',numFaces:2,outputFaceBlendshapes:true});
+      try{TRACKER=await mk('GPU')}catch(e){TRACKER=await mk('CPU')}
+      return TRACKER;
+    }catch(e){last=e}
+  }
+  throw last;
+}
+function measure(res){
+  const L=res&&res.faceLandmarks&&res.faceLandmarks[0];if(!L)return{n:0};
+  const bs={};((res.faceBlendshapes&&res.faceBlendshapes[0]&&res.faceBlendshapes[0].categories)||[]).forEach(c=>{bs[c.categoryName]=c.score});
+  const a=L[234],b=L[454],nose=L[1],eyeY=(L[33].y+L[263].y)/2,mouth=L[13];
+  const w=Math.abs(b.x-a.x)||1e-6,h=(mouth.y-eyeY)||1e-6;
+  return{n:res.faceLandmarks.length,yaw:-((nose.x-(a.x+b.x)/2)/w),pit:(nose.y-eyeY)/h,
+    smile:((bs.mouthSmileLeft||0)+(bs.mouthSmileRight||0))/2,jaw:bs.jawOpen||0,
+    blink:((bs.eyeBlinkLeft||0)+(bs.eyeBlinkRight||0))/2,wide:((bs.eyeWideLeft||0)+(bs.eyeWideRight||0))/2}
+}
+/* yaw is measured as you see it on the mirrored screen: negative = toward the left of the screen */
+const POSES={
+  left_3q:{slot:'face_left',dot:'l',txt:'Slowly turn your head toward the dot',ok:(m,b)=>m.yaw-b.yaw<=-.12},
+  right_3q:{slot:'face_right',dot:'r',txt:'Slowly turn your head toward the dot',ok:(m,b)=>m.yaw-b.yaw>=.12},
+  up:{slot:'face_up',dot:'t',txt:'Tilt your head up toward the dot',ok:(m,b)=>m.pit-b.pit<=-.07},
+  down:{slot:'face_down',dot:'b',txt:'Tilt your head down toward the dot',ok:(m,b)=>m.pit-b.pit>=.09},
+  left_profile:{slot:'face_profile_left',dot:'l',txt:'Keep turning until you are in profile',ok:(m,b)=>m.yaw-b.yaw<=-.3},
+  right_profile:{slot:'face_profile_right',dot:'r',txt:'Keep turning until you are in profile',ok:(m,b)=>m.yaw-b.yaw>=.3}
+};
+const EXPR={
+  smile:{slot:'mood_smile',txt:'Give a big smile',ok:m=>m.smile>.5},
+  wide:{slot:'mood_wide_eyes',txt:'Open your eyes wide',ok:m=>m.wide>.45},
+  closed:{slot:'mood_eyes_closed',txt:'Close your eyes',ok:m=>m.blink>.7},
+  open:{slot:'mood_mouth_open',txt:'Open your mouth',ok:m=>m.jaw>.5}
+};
+const DOTS={l:'left:7%;top:46%',r:'right:7%;top:46%',t:'left:calc(50% - 17px);top:11%',b:'left:calc(50% - 17px);bottom:22%'};
+function buildSteps(){
+  const sh=a=>{a=a.slice();for(let i=a.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[a[i],a[j]]=[a[j],a[i]]}return a};
+  const back={id:'back',txt:'Back to the center',hold:500,nocap:true,ok:(m,b)=>Math.abs(m.yaw-b.yaw)<.05&&Math.abs(m.pit-b.pit)<.06};
+  const steps=[{id:'center',slot:'face_front',txt:'Look straight at the camera and hold still',hold:1200,ok:m=>Math.abs(m.yaw)<.1}];
+  sh(Object.keys(POSES)).forEach(k=>{steps.push({id:k,...POSES[k],hold:700});steps.push({...back})});
+  sh(Object.keys(EXPR)).forEach(k=>steps.push({id:k,...EXPR[k],hold:600}));
+  steps.push({id:'voice'});
+  return steps;
+}
+function grab(){const v=ST.video,r=Math.min(1,1024/Math.max(v.videoWidth,v.videoHeight)),c=document.createElement('canvas');
+  c.width=Math.round(v.videoWidth*r);c.height=Math.round(v.videoHeight*r);c.getContext('2d').drawImage(v,0,0,c.width,c.height);return c.toDataURL('image/jpeg',.88)}
+function closeCap(){
+  if(!ST)return;cancelAnimationFrame(ST.raf);
+  if(ST.rec&&ST.rec.state!=='inactive'){ST.rec.onstop=null;try{ST.rec.stop()}catch(_){}}
+  if(ST.ac&&ST.ac.close)ST.ac.close();
+  if(ST.stream)ST.stream.getTracks().forEach(t=>t.stop());
+  const c=$('cap');if(c)c.remove();ST=null;
+}
+function startGuided(name){
+  if(!REMOTE||!U){toast('Guided capture needs an account. Log in first.');return}
+  closeSheet();
+  const cap=document.createElement('div');cap.id='cap';
+  cap.innerHTML='<div class="capcard" id="capintro"><h2>Guided capture</h2><p class="mut2">For your own face and voice only. Takes about 2 minutes.</p>'
+   +'<ul class="tips"><li>Hold the phone at eye level, in good light</li><li>No sunglasses or hat, and only you in the frame</li><li>Use a quiet room for the voice part</li></ul>'
+   +'<label class="chk"><input type="checkbox" id="capok"><span>I’m 18 or older, and this is my own face and voice.</span></label>'
+   +'<div class="row"><button class="ghost" id="capx0">Cancel</button><button class="go" id="capgo">Start camera</button></div></div>';
+  document.body.appendChild(cap);
+  ST={name,steps:buildSteps(),i:0,base:null,m:null,S:{},meta:{},manual:[],lastT:-1};
+  $('capx0').onclick=closeCap;
+  $('capgo').onclick=async()=>{
+    if(!$('capok').checked){toast('Please confirm first.');return}
+    $('capgo').disabled=true;
+    try{
+      try{ST.stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user',width:{ideal:1280},height:{ideal:720}},audio:true})}
+      catch(e){ST.stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user'}});ST.noAudio=true}
+    }catch(err){toast('Couldn’t use the camera: '+msg(err));$('capgo').disabled=false;return}
+    cap.innerHTML='<video id="capv" playsinline muted autoplay></video><div id="capring"></div><div id="capdot"></div>'
+     +'<div id="captop"><div id="captxt">Loading face tracking…</div><div class="cbar"><i id="capbar"></i></div></div>'
+     +'<div id="capvoice" hidden><div id="capdig"></div><p id="capscript"></p><div class="lvl"><i id="caplvl"></i></div><p id="captime">0:00</p></div>'
+     +'<div id="capdbg"></div><div id="capbtns"><button class="ghost" id="capx">Cancel</button><button class="ghost" id="capnow" hidden>Capture now</button><button class="go" id="capdone" hidden>Done</button></div>';
+    ST.video=$('capv');ST.video.srcObject=ST.stream;try{await ST.video.play()}catch(_){}
+    $('capx').onclick=closeCap;$('capnow').onclick=()=>advance(true);$('capdone').onclick=stopVoice;
+    if(window.__faceMock)ST.tracker={mock:true};
+    else{try{ST.tracker=await Promise.race([loadTracker(),new Promise((_,rj)=>setTimeout(()=>rj(new Error('timeout')),25000))])}catch(e){ST.tracker=null}}
+    if(!ST.tracker)toast('Face tracking couldn’t load. Tap Capture now for each step.');
+    showStep();ST.raf=requestAnimationFrame(tick);
+  };
+}
+function showStep(){
+  const s=ST.steps[ST.i];if(!s)return;
+  if(s.id==='voice'){startVoice();return}
+  s.start=performance.now();s.t0=0;
+  $('captxt').textContent=s.txt;$('capbar').style.width='0';$('cap').classList.remove('ok');
+  const d=$('capdot');if(s.dot){d.style.cssText=DOTS[s.dot];d.hidden=false}else d.hidden=true;
+  $('capnow').hidden=!!ST.tracker;
+  const n=ST.steps.filter(x=>x.slot).length,k=ST.steps.slice(0,ST.i).filter(x=>x.slot).length;
+  $('capdbg').dataset.step=s.id;$('capdbg').dataset.prog=k+'/'+n;
+}
+function tick(){
+  if(!ST)return;
+  const s=ST.steps[ST.i];
+  if(s&&s.id!=='voice'){
+    const v=ST.video;
+    if(ST.tracker&&v.readyState>=2&&(window.__faceMock||v.currentTime!==ST.lastT)){
+      ST.lastT=v.currentTime;
+      try{ST.m=measure(window.__faceMock?window.__faceMock():ST.tracker.detectForVideo(v,performance.now()))}catch(e){ST.m={n:0}}
+    }
+    const m=ST.m,b=ST.base||{yaw:0,pit:0},now=performance.now();
+    $('capdbg').textContent=ST.tracker?(m&&m.n?'faces '+m.n+' · yaw '+(m.yaw-b.yaw).toFixed(2)+' · pit '+(m.pit-b.pit).toFixed(2)+' · smile '+m.smile.toFixed(2)+' · wide '+m.wide.toFixed(2)+' · blink '+m.blink.toFixed(2)+' · jaw '+m.jaw.toFixed(2):'no face found'):'manual mode';
+    let ok=false;if(m&&m.n===1)ok=s.ok(m,b);
+    if(ok){
+      if(!s.t0)s.t0=now;const p=Math.min(1,(now-s.t0)/s.hold);
+      $('capbar').style.width=(p*100)+'%';$('cap').classList.add('ok');
+      if(p>=1){advance(false);ST.raf=requestAnimationFrame(tick);return}
+    }else{s.t0=0;$('capbar').style.width='0';$('cap').classList.remove('ok')}
+    if(ST.tracker&&$('capnow').hidden&&now-s.start>(window.__manualMs||7000))$('capnow').hidden=false;
+  }
+  ST.raf=requestAnimationFrame(tick);
+}
+function advance(manual){
+  const s=ST.steps[ST.i];if(!s||s.id==='voice')return;
+  const m=ST.m,b=ST.base||{yaw:0,pit:0};
+  if(s.slot){
+    ST.S[s.slot]=grab();
+    ST.meta[s.slot]={manual:!!manual,yaw:m&&m.n?+(m.yaw-b.yaw).toFixed(3):null,pit:m&&m.n?+(m.pit-b.pit).toFixed(3):null};
+    if(manual)ST.manual.push(s.id);
+  }
+  if(s.id==='center')ST.base=(m&&m.n)?{yaw:m.yaw,pit:m.pit}:{yaw:0,pit:0};
+  ST.i++;showStep();
+}
+function startVoice(){
+  $('capdot').hidden=true;$('capring').hidden=true;$('capbar').style.width='0';$('cap').classList.remove('ok');$('capnow').hidden=true;
+  if(ST.noAudio||!window.MediaRecorder||!ST.stream.getAudioTracks().length){toast('No microphone access, so the voice part is skipped.');review();return}
+  $('captxt').textContent='Read the numbers, then the script';$('capvoice').hidden=false;
+  $('capdig').textContent=Array.from({length:6},()=>Math.floor(Math.random()*10)).join(' ');
+  $('capscript').textContent=VOICE_SCRIPT;$('capdone').hidden=false;
+  const as=new MediaStream(ST.stream.getAudioTracks());
+  const mt=['audio/mp4','audio/webm;codecs=opus','audio/webm'].find(t=>MediaRecorder.isTypeSupported(t))||'';
+  const rec=new MediaRecorder(as,mt?{mimeType:mt}:undefined),chunks=[];ST.rec=rec;ST.chunks=chunks;ST.mt=mt;
+  rec.ondataavailable=e=>{if(e.data.size)chunks.push(e.data)};
+  const ac=new (window.AudioContext||window.webkitAudioContext)(),an=ac.createAnalyser();an.fftSize=512;ac.createMediaStreamSource(as).connect(an);ST.ac=ac;
+  const buf=new Uint8Array(an.fftSize),t0=Date.now();
+  const lv=()=>{if(!ST||ST.rec!==rec||rec.state==='inactive')return;an.getByteTimeDomainData(buf);let m=0;for(let k=0;k<buf.length;k++)m=Math.max(m,Math.abs(buf[k]-128));
+    $('caplvl').style.width=Math.min(100,m*1.6)+'%';const t=Math.floor((Date.now()-t0)/1000);$('captime').textContent=Math.floor(t/60)+':'+String(t%60).padStart(2,'0')+' (aim for 1:00 or more)';requestAnimationFrame(lv)};
+  rec.start();lv();
+}
+function stopVoice(){
+  const rec=ST.rec;if(!rec||rec.state==='inactive')return;
+  $('capdone').disabled=true;
+  rec.onstop=async()=>{ST.V=await prepVoice(new Blob(ST.chunks,{type:rec.mimeType||ST.mt||'audio/mp4'}));review()};
+  rec.stop();
+}
+async function review(){
+  cancelAnimationFrame(ST.raf);if(ST.stream)ST.stream.getTracks().forEach(t=>t.stop());
+  const keys=Object.keys(ST.S),Q={};
+  await Promise.all(keys.map(async k=>{Q[k]={...(await qcImage(ST.S[k])),...ST.meta[k]}}));ST.Q=Q;
+  const q=ST.V&&ST.V.qc;
+  $('cap').innerHTML='<div class="capcard"><h2>@'+esc(ST.name)+'</h2><p class="mut2">'+keys.length+' photos captured'+(ST.V?' and a voice sample':', no voice sample')+'. Check them, then save.</p>'
+   +'<div class="slots">'+keys.map(k=>'<div class="slot have'+(Q[k].flag?' warn':'')+'" style="background-image:url(\''+ST.S[k]+'\')"><span>'+esc(LABEL[k]||k)+'</span></div>').join('')+'</div>'
+   +(ST.V?'<p class="mut2" style="margin-top:12px">Voice: '+(q.seconds?q.seconds+' s · ':'')+esc(q.flag||'looks good')+'</p><audio controls src="'+URL.createObjectURL(ST.V.blob)+'" style="width:100%"></audio>':'')
+   +(ST.manual.length?'<p class="mut2">Captured by hand: '+ST.manual.length+' steps.</p>':'')
+   +'<div class="row"><button class="ghost" id="caprs">Start over</button><button class="go" id="capsave">Save passport</button></div></div>';
+  $('caprs').onclick=()=>{const n=ST.name;closeCap();startGuided(n)};
+  $('capsave').onclick=saveGuided;
+}
+async function saveGuided(){
+  const {S,Q,V,name}=ST;if(!S.face_front){toast('The forward photo is missing. Start over.');return}
+  $('capsave').disabled=true;$('capsave').textContent='Saving…';
+  const id=crypto.randomUUID(),base=U.id+'/'+id+'/',up=[],keys=Object.keys(S),n=keys.length+(V?1:0);
+  try{
+    const flags=keys.filter(x=>Q[x].flag).map(x=>x+': '+Q[x].flag).concat(V&&V.qc.flag?['voice: '+V.qc.flag]:[]);
+    let r=await sb.from('avatars').insert({id,slug:nameSlug(name),name,type:'self',method:'guided',traits:'',image_path:base+'face_front.jpg',
+      passport:{photos:keys.length,voice:!!V,score:Math.round(100*n/21),flags,guided:{tracker:!!ST.tracker,manual:ST.manual,at:new Date().toISOString()}}});
+    if(r.error)throw r.error;
+    const rows=[];
+    const put=async(slot,kind,body,ct,ext,meta)=>{const path=base+slot+'.'+ext;
+      const {error}=await sb.storage.from(BUCKET).upload(path,body,{contentType:ct,upsert:true});if(error)throw error;up.push(path);rows.push({avatar_id:id,kind,slot,path,meta})};
+    for(let i=0;i<keys.length;i+=4)await Promise.all(keys.slice(i,i+4).map(async x=>put(x,'image',await blobOf(S[x]),'image/jpeg','jpg',Q[x])));
+    if(V)await put('voice_sample','audio',V.blob,V.type,V.ext,V.qc);
+    r=await sb.from('passport_media').insert(rows);if(r.error)throw r.error;
+    closeCap();await loadRemote();toast('Passport saved.');
+  }catch(err){
+    await sb.from('avatars').delete().eq('id',id);if(up.length)await sb.storage.from(BUCKET).remove(up);
+    toast('Couldn’t save: '+msg(err));$('capsave').disabled=false;$('capsave').textContent='Save passport';
+  }
+}
+window.__cap=()=>ST;
 
 $('plus').onclick=pick;
 $('acct').onclick=()=>{U?accountSheet():loginSheet()};
